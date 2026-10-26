@@ -1,0 +1,41 @@
+schema_version = "1.1"
+
+[task]
+name = "habitflow/streak-logic-and-layout-defects"
+description = "HabitFlow is a habit tracker whose streak math and validation don't actually hold up. The streak calculation compares raw millisecond gaps instead of calendar days, so two logs more than 24 hours apart -- even on consecutive calendar days -- incorrectly reset the streak, and separately a streak resets to zero the instant a new day begins instead of holding until the day actually ends without a log. Archiving a habit doesn't exclude its history from the lifetime completion total shown at the top of the page, and undoing a completion updates the backend but leaves the button on screen stuck until a manual reload. Renaming a habit silently does nothing because the update route compares a string ID against a numeric one, rapidly double-clicking \"Complete Today\" logs the same day twice and inflates the streak, and long habit titles are visually truncated with no way to read the rest. On top of that, a habit can be logged for a date that hasn't happened yet, letting a streak be built up in advance, and undoing a completion isn't limited to today's entry -- any past day's log can be silently deleted, quietly rewriting old history. On top of that, creating a new habit with the same name as one already being tracked is accepted without complaint, so the dashboard can end up with two entries that are impossible to tell apart -- though a name freed up by archiving its old habit is fair game again. The same rule was meant to apply when renaming a habit too, but doesn't: renaming one habit to a name already used by another active one is silently accepted instead of rejected. Archived habits can now be restored to the dashboard, but that same rule is skipped there too -- restoring a habit whose name has since been taken by a different active habit succeeds when it should be rejected, leaving two indistinguishable entries on the dashboard. Restoring a habit is also supposed to be a pure undo of the archive action, but it silently wipes the habit's entire log history in the process, so a streak someone spent weeks building can vanish the moment they archive and restore the habit, even seconds apart. Habits can now be merged together too, for anyone who accidentally created a duplicate, but the merge doesn't respect the one-completion-per-day rule the rest of the app enforces everywhere else -- a day logged on both the source and target habit ends up counted twice on the merged habit, quietly inflating the lifetime completion total for a day that was only actually completed once. A habit that was merged into another one can also still be restored on its own afterward, even though its history now lives, at least in part, on the habit it was merged into -- restoring it independently silently double-represents the same completions across two active habits at once, instead of being blocked the way it should be."
+authors = [{ name = "Jordan Ellis" }]
+keywords = ["react", "express", "habits", "date-math", "boundary-condition", "full-stack", "race-condition", "layout"]
+
+[metadata]
+category = "bug-fix"
+task_family = "full-stack-defect-bundle"
+source_repo = "habitflow"
+base_commit = "00418fd46355194b52c5f315ed2a68a645d9112d"
+fail_to_pass_count = 16
+pass_to_pass_count = 11
+skipped_meta_files = []
+
+[verifier]
+timeout_sec = 600.0
+user = "root"
+
+[verifier.env]
+
+[agent]
+timeout_sec = 1800.0
+user = "root"
+
+[solution]
+
+[solution.env]
+
+[environment]
+build_timeout_sec = 1200.0
+cpus = 2
+memory_mb = 4096
+storage_mb = 10240
+gpus = 0
+gpu_types = []
+allow_internet = true
+
+[environment.env]

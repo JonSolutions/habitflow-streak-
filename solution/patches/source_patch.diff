@@ -1,0 +1,185 @@
+diff --git a/backend/server.js b/backend/server.js
+index 19165ff..63dff44 100644
+--- a/backend/server.js
++++ b/backend/server.js
+@@ -27,11 +27,17 @@ app.post('/api/habits', (req, res) => {
+   if (!title) {
+     return res.status(400).json({ error: 'title is required' });
+   }
++  // A name only needs to be unique among habits currently being tracked --
++  // an archived habit's old name is fair game again, since it's no longer
++  // showing on the dashboard to be confused with a new one.
++  if (store.isNameTakenByAnotherActiveHabit(title, null)) {
++    return res.status(409).json({ error: 'a habit with that name is already being tracked' });
++  }
+   res.status(201).json(store.createHabit(title));
+ });
+ 
+ app.put('/api/habits/:id', (req, res) => {
+-  const id = req.params.id;
++  const id = Number(req.params.id);
+   const habit = store.findHabit(id);
+   if (!habit) {
+     return res.status(404).json({ error: `no habit with id ${id}` });
+@@ -40,6 +46,13 @@ app.put('/api/habits/:id', (req, res) => {
+   if (!title) {
+     return res.status(400).json({ error: 'title is required' });
+   }
++  // Same uniqueness rule as creating a habit -- but a rename must be
++  // compared against *other* active habits, not the habit's own current
++  // record, or saving it under the name it already has would wrongly be
++  // rejected as a collision with itself.
++  if (store.isNameTakenByAnotherActiveHabit(title, habit.id)) {
++    return res.status(409).json({ error: 'a habit with that name is already being tracked' });
++  }
+   res.json(store.renameHabit(habit, title));
+ });
+ 
+@@ -53,6 +66,18 @@ app.post('/api/habits/:id/log', (req, res) => {
+   if (typeof date !== 'string' || Number.isNaN(Date.parse(date))) {
+     return res.status(400).json({ error: 'a valid date is required' });
+   }
++  // A completion can't be logged for a day that hasn't happened yet --
++  // that would let a streak be built up in advance rather than earned.
++  const day = store.dateOnly(date);
++  const today = store.dateOnly(new Date().toISOString());
++  if (day > today) {
++    return res.status(400).json({ error: 'cannot log a habit for a future date' });
++  }
++  // Only one completion counts per calendar day -- a second log for a day
++  // already logged doesn't extend the streak or the lifetime total.
++  if (habit.logs.some((l) => store.dateOnly(l.date) === day)) {
++    return res.status(409).json({ error: 'already logged for that day' });
++  }
+   res.status(201).json(store.logCompletion(habit, date));
+ });
+ 
+@@ -62,6 +87,13 @@ app.delete('/api/habits/:id/log/:date', (req, res) => {
+   if (!habit) {
+     return res.status(404).json({ error: `no habit with id ${id}` });
+   }
++  // Undo is for reversing today's accidental tap, not for editing habit
++  // history -- allowing any past date to be removed would let someone
++  // quietly rewrite an old streak after the fact.
++  const today = store.dateOnly(new Date().toISOString());
++  if (req.params.date !== today) {
++    return res.status(400).json({ error: "only today's completion can be undone" });
++  }
+   res.status(200).json(store.undoCompletion(habit, req.params.date));
+ });
+ 
+@@ -81,6 +113,20 @@ app.post('/api/habits/:id/restore', (req, res) => {
+   if (!habit) {
+     return res.status(404).json({ error: `no habit with id ${id}` });
+   }
++  // A habit that was merged into another one can't be restored on its
++  // own -- its history now lives, at least in part, on the habit it was
++  // merged into, so bringing it back independently would represent the
++  // same completions on two active habits at once.
++  if (!store.canRestoreHabit(habit)) {
++    return res.status(409).json({ error: 'this habit was merged into another one and cannot be restored on its own' });
++  }
++  // The same name-uniqueness rule that governs creating and renaming a
++  // habit applies to restoring one too -- if another active habit has
++  // since taken this name, the restore can't silently create a
++  // dashboard with two indistinguishable entries.
++  if (store.isNameTakenByAnotherActiveHabit(habit.title, habit.id)) {
++    return res.status(409).json({ error: 'a habit with that name is already being tracked' });
++  }
+   res.status(200).json(store.restoreHabit(habit));
+ });
+ 
+diff --git a/backend/store.js b/backend/store.js
+index 27998e5..2e84285 100644
+--- a/backend/store.js
++++ b/backend/store.js
+@@ -29,7 +29,7 @@ function listArchivedHabits() {
+ }
+ 
+ function getLifetimeTotalLogs() {
+-  return habits.reduce((sum, h) => sum + h.logs.length, 0);
++  return habits.filter((h) => !h.archived).reduce((sum, h) => sum + h.logs.length, 0);
+ }
+ 
+ function createHabit(title) {
+@@ -82,8 +82,13 @@ function canRestoreHabit(habit) {
+  * misrepresent how many days were actually completed.
+  */
+ function mergeHabits(target, source) {
++  const targetDays = new Set(target.logs.map((l) => dateOnly(l.date)));
+   source.logs.forEach((log) => {
+-    target.logs.push(log);
++    const day = dateOnly(log.date);
++    if (!targetDays.has(day)) {
++      target.logs.push(log);
++      targetDays.add(day);
++    }
+   });
+   source.archived = true;
+   source.mergedInto = target.id;
+diff --git a/backend/streaks.js b/backend/streaks.js
+index 964e1f0..3b050d9 100644
+--- a/backend/streaks.js
++++ b/backend/streaks.js
+@@ -25,18 +25,23 @@ function computeStreak(habit, asOfDate) {
+   }
+ 
+   let streak = 1;
+-  let lastTimestamp = new Date(sortedLogs[0].date).getTime();
++  let lastDate = dateOnly(sortedLogs[0].date);
+   for (let i = 1; i < sortedLogs.length; i++) {
+-    const currTimestamp = new Date(sortedLogs[i].date).getTime();
+-    const gap = currTimestamp - lastTimestamp;
+-    streak = gap <= 86400000 ? streak + 1 : 1;
+-    lastTimestamp = currTimestamp;
++    const currDate = dateOnly(sortedLogs[i].date);
++    if (currDate === lastDate) {
++      // Same calendar day as the previous log (duplicate) -- doesn't
++      // extend or break the streak on its own.
++      continue;
++    }
++    const dayGap = Math.round((new Date(currDate) - new Date(lastDate)) / 86400000);
++    streak = dayGap === 1 ? streak + 1 : 1;
++    lastDate = currDate;
+   }
+ 
+-  const lastDate = dateOnly(sortedLogs[sortedLogs.length - 1].date);
+   const today = dateOnly(asOfDate.toISOString());
++  const yesterday = dateOnly(new Date(asOfDate.getTime() - 86400000).toISOString());
+ 
+-  if (lastDate !== today) {
++  if (lastDate !== today && lastDate !== yesterday) {
+     return 0;
+   }
+   return streak;
+diff --git a/frontend/src/App.css b/frontend/src/App.css
+index 93be3d8..12daec2 100644
+--- a/frontend/src/App.css
++++ b/frontend/src/App.css
+@@ -129,10 +129,10 @@ body {
+ .habit-row__title {
+   font-weight: 600;
+   font-size: 0.95rem;
+-  max-width: 150px;
+-  white-space: nowrap;
+-  overflow: hidden;
+-  text-overflow: ellipsis;
++  /* Long titles wrap onto additional lines rather than being clipped --
++     nothing here constrains width or hides overflow. */
++  white-space: normal;
++  overflow-wrap: break-word;
+ }
+ 
+ .habit-row__streak {
+diff --git a/frontend/src/App.js b/frontend/src/App.js
+index c455484..dbda5f3 100644
+--- a/frontend/src/App.js
++++ b/frontend/src/App.js
+@@ -151,6 +151,7 @@ export default function App() {
+     const todayStr = new Date().toISOString().split('T')[0];
+     try {
+       await api.undoLog(id, todayStr);
++      await Promise.all([fetchHabits(), fetchStats()]);
+     } catch (err) {
+       setError(err.message);
+     }
